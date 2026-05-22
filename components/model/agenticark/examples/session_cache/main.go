@@ -41,12 +41,8 @@ func main() {
 		Thinking: &responses.ResponsesThinking{
 			Type: responses.ThinkingType_disabled.Enum(),
 		},
-		Cache: &agenticark.CacheConfig{
-			SessionCache: &agenticark.SessionCacheConfig{
-				EnableCache: true,
-				ExpireAtSec: expireAtSec,
-			},
-		},
+		EnableAutoCache: true,
+		ExpireAtSec:     &expireAtSec,
 	})
 	if err != nil {
 		log.Fatalf("failed to create chat model, err=%v", err)

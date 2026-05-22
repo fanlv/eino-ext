@@ -106,17 +106,22 @@ type Config struct {
 
 	MediaResolution genai.MediaResolution
 
-	// Cache controls prefix cache settings for the model.
-	// Optional. used to CreatePrefixCache for reused inputs.
-	Cache *CacheConfig
+	// CacheExpiration configures when prefix cache resources expire.
+	// Set either TTL or ExpireTime.
+	// Optional.
+	CacheExpiration *CacheExpiration
 }
 
-// CacheConfig controls prefix cache settings for the model.
-type CacheConfig struct {
-	// TTL specifies how long cached resources remain valid (now + TTL).
-	TTL time.Duration `json:"ttl,omitempty"`
-	// ExpireTime sets the absolute expiration timestamp for cached resources.
-	ExpireTime time.Time `json:"expireTime,omitempty"`
+// CacheExpiration configures when prefix cache resources expire.
+// Exactly one of TTL or ExpireTime should be set.
+type CacheExpiration struct {
+	// ExpireTime sets the absolute expiration timestamp for prefix cache resources.
+	// Optional.
+	ExpireTime *time.Time
+
+	// TTL specifies how long prefix cache resources remain valid (now + TTL).
+	// Optional.
+	TTL *time.Duration
 }
 
 type ResponseModality string
@@ -127,8 +132,22 @@ const (
 	ResponseModalityAudio ResponseModality = "AUDIO"
 )
 
+func (cfg *Config) check() error {
+	if cfg.CacheExpiration == nil {
+		return nil
+	}
+	if cfg.CacheExpiration.TTL != nil && cfg.CacheExpiration.ExpireTime != nil {
+		return errors.New("CacheExpiration.TTL and CacheExpiration.ExpireTime are mutually exclusive")
+	}
+	return nil
+}
+
 // NewAgenticModel creates a new Gemini agentic model instance
 func NewAgenticModel(_ context.Context, cfg *Config) (*Gemini, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
+
 	return &Gemini{
 		cli: cfg.Client,
 
@@ -150,7 +169,7 @@ func NewAgenticModel(_ context.Context, cfg *Config) (*Gemini, error) {
 		imageConfig:                 cfg.ImageConfig,
 		responseModalities:          cfg.ResponseModalities,
 		mediaResolution:             cfg.MediaResolution,
-		cache:                       cfg.Cache,
+		cacheExpiration:             cfg.CacheExpiration,
 	}, nil
 }
 
@@ -178,7 +197,7 @@ type Gemini struct {
 	imageConfig                 *genai.ImageConfig
 	responseModalities          []ResponseModality
 	mediaResolution             genai.MediaResolution
-	cache                       *CacheConfig
+	cacheExpiration             *CacheExpiration
 }
 
 // CreatePrefixCache assembles inputs the same as Generate/Stream and writes
@@ -202,14 +221,14 @@ func (g *Gemini) CreatePrefixCache(ctx context.Context, prefixMsgs []*schema.Age
 		Tools:             genaiConf.Tools,
 		ToolConfig:        genaiConf.ToolConfig,
 		TTL: func() time.Duration {
-			if g.cache != nil {
-				return g.cache.TTL
+			if g.cacheExpiration != nil && g.cacheExpiration.TTL != nil {
+				return *g.cacheExpiration.TTL
 			}
 			return 0
 		}(),
 		ExpireTime: func() time.Time {
-			if g.cache != nil {
-				return g.cache.ExpireTime
+			if g.cacheExpiration != nil && g.cacheExpiration.ExpireTime != nil {
+				return *g.cacheExpiration.ExpireTime
 			}
 			return time.Time{}
 		}(),

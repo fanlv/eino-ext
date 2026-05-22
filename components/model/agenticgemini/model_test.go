@@ -48,9 +48,7 @@ func TestNewAgenticModel(t *testing.T) {
 		},
 		ResponseModalities: []ResponseModality{ResponseModalityText, ResponseModalityImage},
 		ImageConfig:        &genai.ImageConfig{AspectRatio: "16:9", ImageSize: "1K"},
-		Cache: &CacheConfig{
-			TTL: time.Hour,
-		},
+		CacheExpiration: &CacheExpiration{TTL: ptrOf(time.Hour)},
 	}
 	model, err := NewAgenticModel(context.Background(), config)
 	assert.NoError(t, err)
@@ -63,10 +61,11 @@ func TestNewAgenticModel(t *testing.T) {
 	assert.NotNil(t, model.enableCodeExecution)
 	assert.Len(t, model.safetySettings, 1)
 	assert.Len(t, model.responseModalities, 2)
+	assert.NotNil(t, model.cacheExpiration)
+	assert.NotNil(t, model.cacheExpiration.TTL)
+	assert.Equal(t, time.Hour, *model.cacheExpiration.TTL)
 	assert.Equal(t, "16:9", model.imageConfig.AspectRatio)
 	assert.Equal(t, "1K", model.imageConfig.ImageSize)
-	assert.NotNil(t, model.cache)
-	assert.Equal(t, time.Hour, model.cache.TTL)
 
 	assert.Equal(t, "Gemini", model.GetType())
 	assert.True(t, model.IsCallbacksEnabled())
@@ -78,6 +77,19 @@ func TestNewAgenticModel(t *testing.T) {
 	assert.Len(t, model.origTools, 1)
 	assert.NotNil(t, model.toolChoice)
 	assert.Equal(t, schema.ToolChoiceAllowed, model.toolChoice.Type)
+}
+
+func TestNewAgenticModel_InvalidCacheExpiration(t *testing.T) {
+	_, err := NewAgenticModel(context.Background(), &Config{
+		Client: &genai.Client{},
+		Model:  "gemini-pro",
+		CacheExpiration: &CacheExpiration{
+			TTL:        ptrOf(time.Minute),
+			ExpireTime: ptrOf(time.Now()),
+		},
+	})
+
+	assert.EqualError(t, err, "CacheExpiration.TTL and CacheExpiration.ExpireTime are mutually exclusive")
 }
 
 func TestGemini_GenInputAndConf(t *testing.T) {

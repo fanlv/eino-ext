@@ -161,11 +161,27 @@ type Config struct {
     
     MediaResolution genai.MediaResolution
     
-    // Cache controls prefix cache settings for the model.
-    // Optional. used to CreatePrefixCache for reused inputs.
-    Cache *CacheConfig
+    // CacheExpiration configures when prefix cache resources expire.
+    // Set either TTL or ExpireTime.
+    // Optional.
+    CacheExpiration *CacheExpiration
+}
+
+type CacheExpiration struct {
+    // ExpireTime sets the absolute expiration timestamp for prefix cache resources.
+    // Optional.
+    ExpireTime *time.Time
+
+    // TTL specifies how long prefix cache resources remain valid (now + TTL).
+    // Optional.
+    TTL *time.Duration
 }
 ```
+
+`CacheExpiration` follows Gemini's expiration union semantics: set either `ExpireTime` or `TTL`, but not both.
+
+- `ExpireTime`: absolute expiration timestamp
+- `TTL`: input-only relative duration encoded as seconds with an `s` suffix, for example `3.5s`
 
 
 ## For More Details

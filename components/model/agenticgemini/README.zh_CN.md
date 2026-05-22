@@ -161,11 +161,27 @@ type Config struct {
     
     MediaResolution genai.MediaResolution
     
-    // Cache 控制模型的前缀缓存设置
-    // 可选。用于为重复使用的输入创建前缀缓存
-    Cache *CacheConfig
+    // CacheExpiration 配置前缀缓存资源的过期方式。
+    // 只能设置 TTL 或 ExpireTime 其中之一。
+    // 可选。
+    CacheExpiration *CacheExpiration
+}
+
+type CacheExpiration struct {
+    // ExpireTime 设置前缀缓存资源的绝对过期时间戳。
+    // 可选。
+    ExpireTime *time.Time
+
+    // TTL 指定前缀缓存资源的有效时长（now + TTL）。
+    // 可选。
+    TTL *time.Duration
 }
 ```
+
+`CacheExpiration` 遵循 Gemini 的 expiration union 语义：`ExpireTime` 和 `TTL` 只能设置其中一个。
+
+- `ExpireTime`：绝对过期时间戳
+- `TTL`：仅输入可用的相对时长，编码为以秒为单位并以 `s` 结尾的字符串，例如 `3.5s`
 
 
 ## 更多详情

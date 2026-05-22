@@ -103,6 +103,20 @@ type Config struct {
 	// This allows for vendor-specific or future parameters not yet explicitly supported.
 	// Optional.
 	ExtraFields map[string]any
+
+	// CacheControl configures automatic prompt caching behavior.
+	// When CacheControl is non-nil and Enable is true, cache control is automatically
+	// placed on the last system block, the last tool, and the last message content block.
+	// Optional.
+	CacheControl *CacheControl
+}
+
+// CacheControl configures automatic prompt caching behavior.
+// When Enable is true, cache control is automatically placed on the last
+// system block, the last tool, and the last message content block.
+type CacheControl struct {
+	Enable bool
+	TTL    anthropic.CacheControlEphemeralTTL
 }
 
 type GoogleVertexAIConfig struct {
@@ -158,6 +172,7 @@ type Model struct {
 	customHeaders          map[string]string
 	extraFields            map[string]any
 	thinking               *anthropic.ThinkingConfigParamUnion
+	cacheControl           *CacheControl
 }
 
 type ServerToolConfig struct {
@@ -210,6 +225,7 @@ func New(ctx context.Context, cfg *Config) (*Model, error) {
 		customHeaders:          cfg.CustomHeaders,
 		extraFields:            cfg.ExtraFields,
 		thinking:               cfg.Thinking,
+		cacheControl:           cfg.CacheControl,
 	}, nil
 }
 
@@ -443,6 +459,8 @@ func (m *Model) genRequestAndOptions(input []*schema.AgenticMessage, options *mo
 	if err = m.populateToolChoice(req, options); err != nil {
 		return nil, nil, err
 	}
+
+	m.populateAutoCacheControl(req, input)
 
 	reqOpts = appendCustomHeaders(reqOpts, specOptions.serverTools, specOptions.customHeaders)
 	for k, v := range specOptions.extraFields {
@@ -838,5 +856,86 @@ func toModelTokenUsage(meta *schema.AgenticResponseMeta) *model.TokenUsage {
 			ReasoningTokens: usage.CompletionTokensDetails.ReasoningTokens,
 		},
 		TotalTokens: usage.TotalTokens,
+	}
+}
+
+func newCacheControlParam(ctrl *CacheControl) anthropic.CacheControlEphemeralParam {
+	p := anthropic.NewCacheControlEphemeralParam()
+	if ctrl != nil && ctrl.TTL != "" {
+		p.TTL = ctrl.TTL
+	}
+	return p
+}
+
+func (m *Model) populateAutoCacheControl(req *anthropic.MessageNewParams, input []*schema.AgenticMessage) {
+	if m.cacheControl == nil || !m.cacheControl.Enable {
+		return
+	}
+
+	m.populateAutoSystemCacheControl(req, input)
+	m.populateAutoToolsCacheControl(req)
+	m.populateAutoMessagesCacheControl(req, input)
+}
+
+func (m *Model) populateAutoSystemCacheControl(req *anthropic.MessageNewParams, input []*schema.AgenticMessage) {
+	if len(req.System) == 0 {
+		return
+	}
+
+	for _, msg := range input {
+		if msg.Role != schema.AgenticRoleTypeSystem {
+			break
+		}
+		for _, block := range msg.ContentBlocks {
+			if hasCacheControlOnContentBlock(block) {
+				return
+			}
+		}
+	}
+
+	req.System[len(req.System)-1].CacheControl = newCacheControlParam(m.cacheControl)
+}
+
+func (m *Model) populateAutoToolsCacheControl(req *anthropic.MessageNewParams) {
+	if len(req.Tools) == 0 {
+		return
+	}
+
+	for _, tool := range req.Tools {
+		if ctrl := tool.GetCacheControl(); ctrl != nil && ctrl.Type != "" {
+			return
+		}
+	}
+
+	lastTool := req.Tools[len(req.Tools)-1]
+	if p := lastTool.GetCacheControl(); p != nil {
+		*p = newCacheControlParam(m.cacheControl)
+	}
+}
+
+func (m *Model) populateAutoMessagesCacheControl(req *anthropic.MessageNewParams, input []*schema.AgenticMessage) {
+	if len(req.Messages) == 0 {
+		return
+	}
+
+	for _, msg := range input {
+		if msg.Role == schema.AgenticRoleTypeSystem {
+			continue
+		}
+		for _, block := range msg.ContentBlocks {
+			if hasCacheControlOnContentBlock(block) {
+				return
+			}
+		}
+	}
+
+	lastMsg := &req.Messages[len(req.Messages)-1]
+	if len(lastMsg.Content) == 0 {
+		return
+	}
+
+	lastBlock := lastMsg.Content[len(lastMsg.Content)-1]
+	if p := lastBlock.GetCacheControl(); p != nil {
+		*p = newCacheControlParam(m.cacheControl)
 	}
 }

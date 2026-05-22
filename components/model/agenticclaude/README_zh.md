@@ -10,6 +10,7 @@
 - 支持 Anthropic Messages API
 - 支持流式响应
 - 支持工具调用（函数工具、延迟加载工具、客户端工具搜索、Server Tool）
+- 支持 Prompt 缓存（自动和手动缓存控制）
 - 支持 AWS Bedrock 和 Google Vertex AI
 
 ## 安装
@@ -146,10 +147,44 @@ type Config struct {
     // ExtraFields specifies additional fields that will be directly added to the HTTP request body.
     // Optional.
     ExtraFields map[string]any
+
+    // CacheControl configures automatic prompt caching behavior.
+    // When CacheControl is non-nil and Enable is true, cache control is automatically
+    // placed on the last system block, the last tool, and the last message content block.
+    // Optional.
+    CacheControl *CacheControl
+}
+```
+
+### CacheControl
+
+```go
+type CacheControl struct {
+    Enable bool
+    TTL    CacheControlEphemeralTTL
 }
 ```
 
 ## Advanced Usage
+
+### Cache
+
+使用 `CacheControl` 为多轮对话启用自动缓存。启用后，缓存断点会自动放置在最后一个 system block、最后一个 tool 和最后一条消息的最后一个 content block 上。
+
+如需细粒度控制，可使用 `SetContentBlockCacheControl` 或 `SetToolInfoCacheControl` 手动在特定的 block 或 tool 上放置缓存断点。当某个作用域（system、tools 或 messages）中存在手动缓存控制时，自动缓存会跳过该作用域。
+
+```go
+am, err := agenticclaude.New(ctx, &agenticclaude.Config{
+    BaseURL:   os.Getenv("CLAUDE_BASE_URL"),
+    Model:     os.Getenv("CLAUDE_MODEL"),
+    APIKey:    os.Getenv("CLAUDE_API_KEY"),
+    MaxTokens: 4096,
+    CacheControl: &agenticclaude.CacheControl{
+        Enable: true,
+        TTL:    agenticclaude.CacheControlEphemeralTTL5m,
+    },
+})
+```
 
 ### Tool Calling
 

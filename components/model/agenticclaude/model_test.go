@@ -619,3 +619,446 @@ func testToolInfo(name string) *schema.ToolInfo {
 		ParamsOneOf: schema.NewParamsOneOfByJSONSchema(&jsonschema.Schema{Type: "object"}),
 	}
 }
+
+func TestPopulateCacheControl(t *testing.T) {
+	t.Run("disabled when cacheControl is nil", func(t *testing.T) {
+		m := &Model{}
+		req := &anthropic.MessageNewParams{
+			System: []anthropic.TextBlockParam{{Text: "sys"}},
+			Tools: []anthropic.ToolUnionParam{
+				{OfTool: &anthropic.ToolParam{Name: "fn"}},
+			},
+			Messages: []anthropic.MessageParam{
+				{Role: anthropic.MessageParamRoleUser, Content: []anthropic.ContentBlockParamUnion{
+					{OfText: &anthropic.TextBlockParam{Text: "hello"}},
+				}},
+			},
+		}
+		input := []*schema.AgenticMessage{
+			schema.SystemAgenticMessage("sys"),
+			schema.UserAgenticMessage("hello"),
+		}
+		m.populateAutoCacheControl(req, input)
+
+		if req.System[0].CacheControl.Type != "" {
+			t.Fatalf("system cache_control should be empty, got %q", req.System[0].CacheControl.Type)
+		}
+		if req.Tools[0].OfTool.CacheControl.Type != "" {
+			t.Fatalf("tool cache_control should be empty")
+		}
+		if req.Messages[0].Content[0].OfText.CacheControl.Type != "" {
+			t.Fatalf("message cache_control should be empty")
+		}
+	})
+
+	t.Run("disabled when Enable is false", func(t *testing.T) {
+		m := &Model{cacheControl: &CacheControl{Enable: false}}
+		req := &anthropic.MessageNewParams{
+			System: []anthropic.TextBlockParam{{Text: "sys"}},
+		}
+		input := []*schema.AgenticMessage{schema.SystemAgenticMessage("sys")}
+		m.populateAutoCacheControl(req, input)
+
+		if req.System[0].CacheControl.Type != "" {
+			t.Fatalf("system cache_control should be empty when Enable=false")
+		}
+	})
+
+	t.Run("auto-cache sets cache control on last system, tool, and message", func(t *testing.T) {
+		m := &Model{cacheControl: &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL1h}}
+		req := &anthropic.MessageNewParams{
+			System: []anthropic.TextBlockParam{
+				{Text: "sys1"},
+				{Text: "sys2"},
+			},
+			Tools: []anthropic.ToolUnionParam{
+				{OfTool: &anthropic.ToolParam{Name: "fn1"}},
+				{OfTool: &anthropic.ToolParam{Name: "fn2"}},
+			},
+			Messages: []anthropic.MessageParam{
+				{Role: anthropic.MessageParamRoleUser, Content: []anthropic.ContentBlockParamUnion{
+					{OfText: &anthropic.TextBlockParam{Text: "hello"}},
+					{OfText: &anthropic.TextBlockParam{Text: "world"}},
+				}},
+			},
+		}
+		input := []*schema.AgenticMessage{
+			{
+				Role: schema.AgenticRoleTypeSystem,
+				ContentBlocks: []*schema.ContentBlock{
+					schema.NewContentBlock(&schema.UserInputText{Text: "sys1"}),
+					schema.NewContentBlock(&schema.UserInputText{Text: "sys2"}),
+				},
+			},
+			{
+				Role: schema.AgenticRoleTypeUser,
+				ContentBlocks: []*schema.ContentBlock{
+					schema.NewContentBlock(&schema.UserInputText{Text: "hello"}),
+					schema.NewContentBlock(&schema.UserInputText{Text: "world"}),
+				},
+			},
+		}
+		m.populateAutoCacheControl(req, input)
+
+		if req.System[0].CacheControl.Type != "" {
+			t.Fatalf("first system block should not have cache_control")
+		}
+		if req.System[1].CacheControl.Type != "ephemeral" {
+			t.Fatalf("last system block cache_control.type = %q, want \"ephemeral\"", req.System[1].CacheControl.Type)
+		}
+		if req.System[1].CacheControl.TTL != "1h" {
+			t.Fatalf("last system block cache_control.ttl = %q, want \"1h\"", req.System[1].CacheControl.TTL)
+		}
+
+		if req.Tools[0].OfTool.CacheControl.Type != "" {
+			t.Fatalf("first tool should not have cache_control")
+		}
+		if req.Tools[1].OfTool.CacheControl.Type != "ephemeral" {
+			t.Fatalf("last tool cache_control.type = %q, want \"ephemeral\"", req.Tools[1].OfTool.CacheControl.Type)
+		}
+
+		if req.Messages[0].Content[0].OfText.CacheControl.Type != "" {
+			t.Fatalf("first message block should not have cache_control")
+		}
+		if req.Messages[0].Content[1].OfText.CacheControl.Type != "ephemeral" {
+			t.Fatalf("last message block cache_control.type = %q, want \"ephemeral\"", req.Messages[0].Content[1].OfText.CacheControl.Type)
+		}
+	})
+
+	t.Run("default TTL when TTL is empty", func(t *testing.T) {
+		m := &Model{cacheControl: &CacheControl{Enable: true}}
+		req := &anthropic.MessageNewParams{
+			System: []anthropic.TextBlockParam{{Text: "sys"}},
+		}
+		input := []*schema.AgenticMessage{schema.SystemAgenticMessage("sys")}
+		m.populateAutoCacheControl(req, input)
+
+		if req.System[0].CacheControl.Type != "ephemeral" {
+			t.Fatalf("cache_control.type = %q, want \"ephemeral\"", req.System[0].CacheControl.Type)
+		}
+		if req.System[0].CacheControl.TTL != "" {
+			t.Fatalf("cache_control.ttl = %q, want empty (default)", req.System[0].CacheControl.TTL)
+		}
+	})
+
+	t.Run("manual cache control on system block prevents auto-cache", func(t *testing.T) {
+		m := &Model{cacheControl: &CacheControl{Enable: true}}
+
+		sysBlock := schema.NewContentBlock(&schema.UserInputText{Text: "sys1"})
+		sysBlock = SetContentBlockCacheControl(sysBlock, &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL5m})
+		sysMsg := &schema.AgenticMessage{
+			Role:          schema.AgenticRoleTypeSystem,
+			ContentBlocks: []*schema.ContentBlock{sysBlock, schema.NewContentBlock(&schema.UserInputText{Text: "sys2"})},
+		}
+
+		req := &anthropic.MessageNewParams{
+			System: []anthropic.TextBlockParam{
+				{Text: "sys1", CacheControl: newCacheControlParam(&CacheControl{TTL: anthropic.CacheControlEphemeralTTLTTL5m})},
+				{Text: "sys2"},
+			},
+			Messages: []anthropic.MessageParam{
+				{Role: anthropic.MessageParamRoleUser, Content: []anthropic.ContentBlockParamUnion{
+					{OfText: &anthropic.TextBlockParam{Text: "hello"}},
+				}},
+			},
+		}
+		input := []*schema.AgenticMessage{sysMsg, schema.UserAgenticMessage("hello")}
+		m.populateAutoCacheControl(req, input)
+
+		if req.System[1].CacheControl.Type != "" {
+			t.Fatalf("auto-cache should not set cache control when manual cache control exists in system, got type=%q", req.System[1].CacheControl.Type)
+		}
+	})
+
+	t.Run("manual cache control on message block prevents auto-cache on messages", func(t *testing.T) {
+		m := &Model{cacheControl: &CacheControl{Enable: true}}
+
+		userBlock := schema.NewContentBlock(&schema.UserInputText{Text: "hello"})
+		userBlock = SetContentBlockCacheControl(userBlock, &CacheControl{Enable: true})
+		userMsg := &schema.AgenticMessage{
+			Role:          schema.AgenticRoleTypeUser,
+			ContentBlocks: []*schema.ContentBlock{userBlock, schema.NewContentBlock(&schema.UserInputText{Text: "world"})},
+		}
+
+		req := &anthropic.MessageNewParams{
+			System: []anthropic.TextBlockParam{{Text: "sys"}},
+			Messages: []anthropic.MessageParam{
+				{Role: anthropic.MessageParamRoleUser, Content: []anthropic.ContentBlockParamUnion{
+					{OfText: &anthropic.TextBlockParam{Text: "hello"}},
+					{OfText: &anthropic.TextBlockParam{Text: "world"}},
+				}},
+			},
+		}
+		sysMsg := &schema.AgenticMessage{
+			Role:          schema.AgenticRoleTypeSystem,
+			ContentBlocks: []*schema.ContentBlock{schema.NewContentBlock(&schema.UserInputText{Text: "sys"})},
+		}
+		input := []*schema.AgenticMessage{sysMsg, userMsg}
+		m.populateAutoCacheControl(req, input)
+
+		if req.Messages[0].Content[1].OfText.CacheControl.Type != "" {
+			t.Fatalf("auto-cache should not set cache control on messages when manual cache control exists, got type=%q",
+				req.Messages[0].Content[1].OfText.CacheControl.Type)
+		}
+
+		if req.System[0].CacheControl.Type != "ephemeral" {
+			t.Fatalf("system auto-cache should still work independently, got type=%q", req.System[0].CacheControl.Type)
+		}
+	})
+
+	t.Run("tools with existing cache_control prevents auto-cache on tools", func(t *testing.T) {
+		m := &Model{cacheControl: &CacheControl{Enable: true}}
+		req := &anthropic.MessageNewParams{
+			Tools: []anthropic.ToolUnionParam{
+				{OfTool: &anthropic.ToolParam{Name: "fn1", CacheControl: anthropic.NewCacheControlEphemeralParam()}},
+				{OfTool: &anthropic.ToolParam{Name: "fn2"}},
+			},
+		}
+		m.populateAutoToolsCacheControl(req)
+
+		if req.Tools[1].OfTool.CacheControl.Type != "" {
+			t.Fatalf("auto-cache should not set cache control on tools when manual cache control exists")
+		}
+	})
+
+	t.Run("auto-cache targets last tool regardless of type", func(t *testing.T) {
+		m := &Model{cacheControl: &CacheControl{Enable: true}}
+		req := &anthropic.MessageNewParams{
+			Tools: []anthropic.ToolUnionParam{
+				{OfTool: &anthropic.ToolParam{Name: "fn"}},
+				{OfWebSearchTool20260209: &anthropic.WebSearchTool20260209Param{}},
+			},
+		}
+		m.populateAutoToolsCacheControl(req)
+
+		if req.Tools[1].OfWebSearchTool20260209.CacheControl.Type != "ephemeral" {
+			t.Fatalf("auto-cache should target last tool, got type=%q", req.Tools[1].OfWebSearchTool20260209.CacheControl.Type)
+		}
+		if req.Tools[0].OfTool.CacheControl.Type != "" {
+			t.Fatalf("auto-cache should not set cache control on non-last tool")
+		}
+	})
+}
+
+func TestSetContentBlockCacheControl(t *testing.T) {
+	t.Run("set and read", func(t *testing.T) {
+		block := schema.NewContentBlock(&schema.UserInputText{Text: "hello"})
+		block = SetContentBlockCacheControl(block, &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL1h})
+
+		if !hasCacheControlOnContentBlock(block) {
+			t.Fatalf("block should have cache control set")
+		}
+		ctrl := getContentBlockCacheControl(block)
+		if ctrl == nil || ctrl.TTL != anthropic.CacheControlEphemeralTTLTTL1h {
+			t.Fatalf("getContentBlockCacheControl() = %#v", ctrl)
+		}
+	})
+
+	t.Run("nil ctrl does nothing", func(t *testing.T) {
+		block := schema.NewContentBlock(&schema.UserInputText{Text: "hello"})
+		block = SetContentBlockCacheControl(block, nil)
+
+		if hasCacheControlOnContentBlock(block) {
+			t.Fatalf("block should not have cache control set with nil ctrl")
+		}
+	})
+
+	t.Run("disabled ctrl disables cache control", func(t *testing.T) {
+		block := schema.NewContentBlock(&schema.UserInputText{Text: "hello"})
+		block = SetContentBlockCacheControl(block, &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL1h})
+		block = SetContentBlockCacheControl(block, &CacheControl{Enable: false})
+
+		if hasCacheControlOnContentBlock(block) {
+			t.Fatalf("block should not have cache control after disabling")
+		}
+	})
+
+	t.Run("nil block is safe", func(t *testing.T) {
+		SetContentBlockCacheControl(nil, &CacheControl{Enable: true})
+	})
+}
+
+func TestNewCacheControlParam(t *testing.T) {
+	t.Run("nil ctrl", func(t *testing.T) {
+		p := newCacheControlParam(nil)
+		if p.Type != "ephemeral" {
+			t.Fatalf("type = %q, want \"ephemeral\"", p.Type)
+		}
+		if p.TTL != "" {
+			t.Fatalf("ttl = %q, want empty", p.TTL)
+		}
+	})
+
+	t.Run("with TTL", func(t *testing.T) {
+		p := newCacheControlParam(&CacheControl{TTL: anthropic.CacheControlEphemeralTTLTTL1h})
+		if p.Type != "ephemeral" {
+			t.Fatalf("type = %q, want \"ephemeral\"", p.Type)
+		}
+		if p.TTL != "1h" {
+			t.Fatalf("ttl = %q, want \"1h\"", p.TTL)
+		}
+	})
+
+	t.Run("empty TTL", func(t *testing.T) {
+		p := newCacheControlParam(&CacheControl{TTL: ""})
+		if p.TTL != "" {
+			t.Fatalf("ttl = %q, want empty", p.TTL)
+		}
+	})
+}
+
+func TestSetToolInfoCacheControl(t *testing.T) {
+	t.Run("set and read", func(t *testing.T) {
+		toolInfo := &schema.ToolInfo{Name: "fn", Desc: "desc"}
+		toolInfo = SetToolInfoCacheControl(toolInfo, &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL1h})
+
+		if !hasCacheControlOnToolInfo(toolInfo) {
+			t.Fatalf("tool should have cache control set")
+		}
+		ctrl := getToolInfoCacheControl(toolInfo)
+		if ctrl == nil || ctrl.TTL != anthropic.CacheControlEphemeralTTLTTL1h {
+			t.Fatalf("getToolInfoCacheControl() = %#v", ctrl)
+		}
+	})
+
+	t.Run("nil ctrl does nothing", func(t *testing.T) {
+		toolInfo := &schema.ToolInfo{Name: "fn", Desc: "desc"}
+		toolInfo = SetToolInfoCacheControl(toolInfo, nil)
+
+		if hasCacheControlOnToolInfo(toolInfo) {
+			t.Fatalf("tool should not have cache control set with nil ctrl")
+		}
+	})
+
+	t.Run("disabled ctrl disables cache control", func(t *testing.T) {
+		toolInfo := &schema.ToolInfo{Name: "fn", Desc: "desc"}
+		toolInfo = SetToolInfoCacheControl(toolInfo, &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL1h})
+		toolInfo = SetToolInfoCacheControl(toolInfo, &CacheControl{Enable: false})
+
+		if hasCacheControlOnToolInfo(toolInfo) {
+			t.Fatalf("tool should not have cache control after disabling")
+		}
+	})
+
+	t.Run("nil toolInfo is safe", func(t *testing.T) {
+		SetToolInfoCacheControl(nil, &CacheControl{Enable: true})
+	})
+
+	t.Run("propagated to tool param in toFunctionTools", func(t *testing.T) {
+		toolInfo := testToolInfo("fn")
+		toolInfo = SetToolInfoCacheControl(toolInfo, &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL5m})
+
+		tools, err := toFunctionTools([]*schema.ToolInfo{toolInfo})
+		if err != nil {
+			t.Fatalf("toFunctionTools() error = %v", err)
+		}
+		if tools[0].OfTool.CacheControl.Type != "ephemeral" {
+			t.Fatalf("tool param cache_control.type = %q, want \"ephemeral\"", tools[0].OfTool.CacheControl.Type)
+		}
+		if tools[0].OfTool.CacheControl.TTL != "5m" {
+			t.Fatalf("tool param cache_control.ttl = %q, want \"5m\"", tools[0].OfTool.CacheControl.TTL)
+		}
+	})
+
+	t.Run("tool without cache control has no cache_control in param", func(t *testing.T) {
+		toolInfo := testToolInfo("fn")
+
+		tools, err := toFunctionTools([]*schema.ToolInfo{toolInfo})
+		if err != nil {
+			t.Fatalf("toFunctionTools() error = %v", err)
+		}
+		if tools[0].OfTool.CacheControl.Type != "" {
+			t.Fatalf("tool param should not have cache_control, got type=%q", tools[0].OfTool.CacheControl.Type)
+		}
+	})
+
+	t.Run("manual tool cache control prevents auto-cache on tools", func(t *testing.T) {
+		m := &Model{cacheControl: &CacheControl{Enable: true}}
+		toolInfo := testToolInfo("fn1")
+		toolInfo = SetToolInfoCacheControl(toolInfo, &CacheControl{Enable: true})
+
+		tools, _ := toFunctionTools([]*schema.ToolInfo{toolInfo, testToolInfo("fn2")})
+		req := &anthropic.MessageNewParams{Tools: tools}
+		m.populateAutoToolsCacheControl(req)
+
+		if req.Tools[1].OfTool.CacheControl.Type != "" {
+			t.Fatalf("auto-cache should not set cache control when manual exists, got type=%q", req.Tools[1].OfTool.CacheControl.Type)
+		}
+	})
+}
+
+func TestManualCacheControlInConvertors(t *testing.T) {
+	t.Run("toSystemBlocks propagates manual cache control", func(t *testing.T) {
+		block := schema.NewContentBlock(&schema.UserInputText{Text: "sys"})
+		block = SetContentBlockCacheControl(block, &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL1h})
+		msg := &schema.AgenticMessage{
+			Role:          schema.AgenticRoleTypeSystem,
+			ContentBlocks: []*schema.ContentBlock{block},
+		}
+
+		blocks, err := toSystemBlocks(msg)
+		if err != nil {
+			t.Fatalf("toSystemBlocks() error = %v", err)
+		}
+		if blocks[0].CacheControl.Type != "ephemeral" {
+			t.Fatalf("system block cache_control.type = %q, want \"ephemeral\"", blocks[0].CacheControl.Type)
+		}
+		if blocks[0].CacheControl.TTL != "1h" {
+			t.Fatalf("system block cache_control.ttl = %q, want \"1h\"", blocks[0].CacheControl.TTL)
+		}
+	})
+
+	t.Run("toUserMessageParam propagates manual cache control", func(t *testing.T) {
+		block := schema.NewContentBlock(&schema.UserInputText{Text: "hello"})
+		block = SetContentBlockCacheControl(block, &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTLTTL5m})
+		msg := &schema.AgenticMessage{
+			Role:          schema.AgenticRoleTypeUser,
+			ContentBlocks: []*schema.ContentBlock{block},
+		}
+
+		param, err := toUserMessageParam(msg)
+		if err != nil {
+			t.Fatalf("toUserMessageParam() error = %v", err)
+		}
+		if param.Content[0].OfText.CacheControl.Type != "ephemeral" {
+			t.Fatalf("user block cache_control.type = %q, want \"ephemeral\"", param.Content[0].OfText.CacheControl.Type)
+		}
+		if param.Content[0].OfText.CacheControl.TTL != "5m" {
+			t.Fatalf("user block cache_control.ttl = %q, want \"5m\"", param.Content[0].OfText.CacheControl.TTL)
+		}
+	})
+
+	t.Run("toAssistantMessageParam propagates manual cache control", func(t *testing.T) {
+		block := schema.NewContentBlock(&schema.AssistantGenText{Text: "hi"})
+		block = SetContentBlockCacheControl(block, &CacheControl{Enable: true})
+		msg := &schema.AgenticMessage{
+			Role:          schema.AgenticRoleTypeAssistant,
+			ContentBlocks: []*schema.ContentBlock{block},
+		}
+
+		param, err := toAssistantMessageParam(msg)
+		if err != nil {
+			t.Fatalf("toAssistantMessageParam() error = %v", err)
+		}
+		if param.Content[0].OfText.CacheControl.Type != "ephemeral" {
+			t.Fatalf("assistant block cache_control.type = %q, want \"ephemeral\"", param.Content[0].OfText.CacheControl.Type)
+		}
+	})
+
+	t.Run("blocks without manual cache control are not affected", func(t *testing.T) {
+		msg := &schema.AgenticMessage{
+			Role: schema.AgenticRoleTypeUser,
+			ContentBlocks: []*schema.ContentBlock{
+				schema.NewContentBlock(&schema.UserInputText{Text: "hello"}),
+			},
+		}
+
+		param, err := toUserMessageParam(msg)
+		if err != nil {
+			t.Fatalf("toUserMessageParam() error = %v", err)
+		}
+		if param.Content[0].OfText.CacheControl.Type != "" {
+			t.Fatalf("block should not have cache_control, got type=%q", param.Content[0].OfText.CacheControl.Type)
+		}
+	})
+}

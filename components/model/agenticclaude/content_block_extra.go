@@ -23,16 +23,18 @@ import (
 )
 
 const (
-	extraKeyWebSearchToolResultCaller = "_claude_web_search_tool_result_caller"
-	extraKeyWebFetchToolResultCaller  = "_claude_web_fetch_tool_result_caller"
+	keyOfWebSearchToolResultCaller = "_agenticclaude_web_search_tool_result_caller"
+	keyOfWebFetchToolResultCaller  = "_agenticclaude_web_fetch_tool_result_caller"
+	keyOfCacheControl              = "_agenticclaude_cache_control"
+	keyOfCacheControlTTL           = "_agenticclaude_cache_control_ttl"
 )
 
 func setWebSearchResultCaller(block *schema.ContentBlock, caller anthropic.WebSearchToolResultBlockCallerUnion) {
-	setContentBlockExtraValue(block, extraKeyWebSearchToolResultCaller, caller.RawJSON())
+	setContentBlockExtraValue(block, keyOfWebSearchToolResultCaller, caller.RawJSON())
 }
 
 func toWebSearchResultCallerParam(block *schema.ContentBlock) (param anthropic.WebSearchToolResultBlockParamCallerUnion, err error) {
-	caller, ok := getContentBlockExtraValue[string](block, extraKeyWebSearchToolResultCaller)
+	caller, ok := getContentBlockExtraValue[string](block, keyOfWebSearchToolResultCaller)
 	if !ok || caller == "" {
 		return param, nil
 	}
@@ -40,11 +42,11 @@ func toWebSearchResultCallerParam(block *schema.ContentBlock) (param anthropic.W
 }
 
 func setWebFetchResultCaller(block *schema.ContentBlock, caller anthropic.WebFetchToolResultBlockCallerUnion) {
-	setContentBlockExtraValue(block, extraKeyWebFetchToolResultCaller, caller.RawJSON())
+	setContentBlockExtraValue(block, keyOfWebFetchToolResultCaller, caller.RawJSON())
 }
 
 func toWebFetchResultCallerParam(block *schema.ContentBlock) (param anthropic.WebFetchToolResultBlockParamCallerUnion, err error) {
-	caller, ok := getContentBlockExtraValue[string](block, extraKeyWebFetchToolResultCaller)
+	caller, ok := getContentBlockExtraValue[string](block, keyOfWebFetchToolResultCaller)
 	if !ok || caller == "" {
 		return param, nil
 	}
@@ -71,4 +73,96 @@ func getContentBlockExtraValue[T any](block *schema.ContentBlock, key string) (T
 		return zero, false
 	}
 	return value, true
+}
+
+func copyExtra(src map[string]any) map[string]any {
+	if src == nil {
+		return map[string]any{}
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// SetToolInfoCacheControl sets a cache control on a tool info.
+// When a manual control is set, auto-cache will not add additional controls on tools.
+func SetToolInfoCacheControl(toolInfo *schema.ToolInfo, ctrl *CacheControl) *schema.ToolInfo {
+	if toolInfo == nil {
+		return nil
+	}
+	if ctrl == nil {
+		return toolInfo
+	}
+	ti := *toolInfo
+	ti.Extra = copyExtra(toolInfo.Extra)
+	ti.Extra[keyOfCacheControl] = ctrl.Enable
+	if ctrl.TTL != "" {
+		ti.Extra[keyOfCacheControlTTL] = string(ctrl.TTL)
+	} else {
+		delete(ti.Extra, keyOfCacheControlTTL)
+	}
+	return &ti
+}
+
+func hasCacheControlOnToolInfo(toolInfo *schema.ToolInfo) bool {
+	if toolInfo == nil || toolInfo.Extra == nil {
+		return false
+	}
+	v, _ := toolInfo.Extra[keyOfCacheControl].(bool)
+	return v
+}
+
+func getToolInfoCacheControl(toolInfo *schema.ToolInfo) *CacheControl {
+	if toolInfo == nil || toolInfo.Extra == nil {
+		return nil
+	}
+	enable, _ := toolInfo.Extra[keyOfCacheControl].(bool)
+	if !enable {
+		return nil
+	}
+	ttl, _ := toolInfo.Extra[keyOfCacheControlTTL].(string)
+	if ttl == "" {
+		return &CacheControl{Enable: true}
+	}
+	return &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTL(ttl)}
+}
+
+// SetContentBlockCacheControl sets a cache control on a content block.
+// When a manual control is set, auto-cache will not add additional controls
+// in the same scope (system or messages).
+func SetContentBlockCacheControl(block *schema.ContentBlock, ctrl *CacheControl) *schema.ContentBlock {
+	if block == nil {
+		return nil
+	}
+	if ctrl == nil {
+		return block
+	}
+	b := *block
+	b.Extra = copyExtra(block.Extra)
+	b.Extra[keyOfCacheControl] = ctrl.Enable
+	if ctrl.TTL != "" {
+		b.Extra[keyOfCacheControlTTL] = string(ctrl.TTL)
+	} else {
+		delete(b.Extra, keyOfCacheControlTTL)
+	}
+	return &b
+}
+
+func hasCacheControlOnContentBlock(block *schema.ContentBlock) bool {
+	v, _ := getContentBlockExtraValue[bool](block, keyOfCacheControl)
+	return v
+}
+
+func getContentBlockCacheControl(block *schema.ContentBlock) *CacheControl {
+	enable, _ := getContentBlockExtraValue[bool](block, keyOfCacheControl)
+	if !enable {
+		return nil
+	}
+	ttl, _ := getContentBlockExtraValue[string](block, keyOfCacheControlTTL)
+	if ttl == "" {
+		return &CacheControl{Enable: true}
+	}
+	return &CacheControl{Enable: true, TTL: anthropic.CacheControlEphemeralTTL(ttl)}
 }

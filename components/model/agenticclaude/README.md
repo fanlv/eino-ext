@@ -10,6 +10,7 @@ An Anthropic Claude model implementation for [Eino](https://github.com/cloudwego
 - Support for Anthropic Messages API
 - Support for streaming responses
 - Support for tool calling (Function Tools, Deferred Tools, Client Tool Search, Server Tools)
+- Support for prompt caching (auto and manual cache control)
 - Support for AWS Bedrock and Google Vertex AI
 
 ## Installation
@@ -146,10 +147,44 @@ type Config struct {
     // ExtraFields specifies additional fields that will be directly added to the HTTP request body.
     // Optional.
     ExtraFields map[string]any
+
+    // CacheControl configures automatic prompt caching behavior.
+    // When CacheControl is non-nil and Enable is true, cache control is automatically
+    // placed on the last system block, the last tool, and the last message content block.
+    // Optional.
+    CacheControl *CacheControl
+}
+```
+
+### CacheControl
+
+```go
+type CacheControl struct {
+    Enable bool
+    TTL    CacheControlEphemeralTTL
 }
 ```
 
 ## Advanced Usage
+
+### Cache
+
+Use `CacheControl` to enable auto-caching for multi-turn conversations. When enabled, cache breakpoints are automatically placed on the last system block, the last tool, and the last message content block.
+
+For fine-grained control, use `SetContentBlockCacheControl` or `SetToolInfoCacheControl` to manually place cache breakpoints on specific blocks or tools. When manual cache control is present in a scope (system, tools, or messages), auto-cache skips that scope.
+
+```go
+am, err := agenticclaude.New(ctx, &agenticclaude.Config{
+    BaseURL:   os.Getenv("CLAUDE_BASE_URL"),
+    Model:     os.Getenv("CLAUDE_MODEL"),
+    APIKey:    os.Getenv("CLAUDE_API_KEY"),
+    MaxTokens: 4096,
+    CacheControl: &agenticclaude.CacheControl{
+        Enable: true,
+        TTL:    agenticclaude.CacheControlEphemeralTTL5m,
+    },
+})
+```
 
 ### Tool Calling
 
